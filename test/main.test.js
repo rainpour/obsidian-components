@@ -233,17 +233,18 @@ const bytes = (text) => new TextEncoder().encode(text);
 
 test("sends Raindown the vault's files it reads while Ruby starts, with the front matter Obsidian's read, leaving out others", async () => {
   const { vault } = fakeVault({
-    'note.md': '# A', 'data/a.csv': 'a', '.raindown/shout.rb': 'class Shout', '.obsidian/app.json': '{}', '.git/HEAD.md': 'x', 'a.png': 'png'
+    'note.md': '# A', 'notes/c.md': '#b #a', 'data/a.csv': 'a', '.raindown/shout.rb': 'class Shout', '.obsidian/app.json': '{}', '.git/HEAD.md': 'x', 'a.png': 'png'
   });
   const Worker = fakeWorker(() => ({ ready: true }));
-  const metadataCache = { getCache: (file) => (file === 'note.md' ? { frontmatter: { tags: ['a'] } } : null) };
+  const caches = { 'note.md': { frontmatter: { tags: ['a'] } }, 'notes/c.md': { tags: [{ tag: '#b' }, { tag: '#a' }], frontmatter: { tags: 'a' } } };
+  const metadataCache = { getCache: (file) => caches[file] ?? null };
   const engine = new RaindownEngine({ vault, metadataCache }, { runtime: fakeRuntime, Worker });
 
   await engine.start();
   const [started, { type, files, frontMatters }] = Worker.made[0].sent;
   assert.deepEqual([started.type, started.files, started.loadPaths], ['start', undefined, ['/engine']]);
-  assert.deepEqual([type, files.map(([file]) => file).sort()], ['vault', ['.raindown/shout.rb', 'data/a.csv', 'note.md']]);
-  assert.deepEqual(frontMatters, { 'note.md': { tags: ['a'] } });
+  assert.deepEqual([type, files.map(([file]) => file).sort()], ['vault', ['.raindown/shout.rb', 'data/a.csv', 'note.md', 'notes/c.md']]);
+  assert.deepEqual(frontMatters, { 'note.md': { tags: ['a'] }, 'notes/c.md': { tags: ['a', 'b'] } });
 
   await engine.fileChanged('notes/b.md');
   await engine.fileChanged('a.png');
@@ -388,6 +389,27 @@ test('writes back each note that uses a component when the component changes, af
   assert.deepEqual(engine.asked.map(({ path }) => path), ['a.md']);
 });
 
+test('writes back each note with a Block: copying from a note when that note changes, after a pause', async () => {
+  const notes = {
+    'a.md': 'Block: [[Meeting notes#^ship]]\n', 'b.md': '<!-- Block: [[Plan]] -->\n<!-- :Block -->\n',
+    'c.md': 'Block: [[notes/meeting notes|minutes]]\n', 'd.md': 'Block: Meeting notes#^ship\n', 'e.md': 'Block: Meeting notes later\n',
+    'Meeting notes.md': 'Ship it ^ship\n', 'Plan.md': 'Plan\n'
+  };
+  const { raindown, engine } = await plugin();
+  const files = Object.keys(notes).map((path) => ({ path, basename: path.replace(/\.md$/, ''), extension: 'md' }));
+  Object.assign(raindown.app.vault, {
+    getMarkdownFiles: () => files,
+    cachedRead: async (file) => notes[file.path],
+    read: async (file) => notes[file.path],
+    process: async (file, change) => { notes[file.path] = change(notes[file.path]); }
+  });
+
+  raindown.blockSourceChanged(files[5]);
+  raindown.blockSourceChanged(files[6]);
+  await new Promise((resolve) => { setTimeout(resolve, 1100); });
+  assert.deepEqual(engine.asked.map(({ path }) => path), ['a.md', 'b.md', 'c.md', 'd.md']);
+});
+
 test("finds the line of Raindown's error, to underline it", () => {
   assert.equal(RaindownPlugin.errorLine('raindown: n.md: <!-- toc: --> on line 7 needs <!-- :toc -->'), 7);
   assert.equal(RaindownPlugin.errorLine('raindown: n.md: wrong number of arguments'), null);
@@ -408,7 +430,7 @@ test("completes directive names, with the project's own nodes", async () => {
   assert.equal(suggest.onTrigger({ line: 0, ch: 2 }, editor('to'), note).query, 'to');
   assert.equal(suggest.onTrigger({ line: 0, ch: 9 }, editor('A note to'), note), null);
   assert.deepEqual(await suggest.getSuggestions({ query: 'c', file: note }), ['chart', 'Changelog']);
-  assert.deepEqual(await suggest.getSuggestions({ query: 'B', file: note }), ['BookCard']);
+  assert.deepEqual(await suggest.getSuggestions({ query: 'B', file: note }), ['Block', 'BookCard']);
   assert.deepEqual(await suggest.getSuggestions({ query: 'ta', file: note }), ['table']);
 });
 
@@ -422,6 +444,18 @@ test("doesn't write back lists after it's unloaded", async () => {
   await new Promise((resolve) => { setTimeout(resolve, 1100); });
 
   assert.equal(writtenBack, false);
+});
+
+test('writes back the notes with lists when a base changes, as List: [[Books.base]] writes one out', async () => {
+  const { raindown } = await plugin();
+  const tested = [];
+  raindown.writeBackAll = async (test) => { tested.push(['List: [[Books.base]]\n', '<!-- list: -->\n', '# A\n'].map((note) => test(note))); };
+
+  raindown.scheduleListsWriteBack({ path: 'Books.base', extension: 'base' });
+  raindown.scheduleListsWriteBack({ path: 'photo.png', extension: 'png' });
+  await new Promise((resolve) => { setTimeout(resolve, 1100); });
+
+  assert.deepEqual(tested, [[true, true, false]]);
 });
 
 test('writes back a note with only bare directives when Bare syntax is on', async () => {

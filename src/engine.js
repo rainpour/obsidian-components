@@ -4,7 +4,7 @@
 // and Ruby can't wait for it to, so the vault's files Raindown reads, like notes, data files and .raindown folders, are
 // sent to it as it starts, and each change after. The files Raindown writes, like a table's CSV, come back with each
 // answer, and are written to the vault.
-const MIRRORED = /\.(?:md|rd|raindown|markdown|csv|tsv|json|ya?ml|rb|rbx|js|mjs|txt)$/i;
+const MIRRORED = /\.(?:md|rd|raindown|markdown|base|csv|tsv|json|ya?ml|rb|rbx|js|mjs|txt)$/i;
 const SKIPPED_FOLDERS = new Set(['.git', '.trash', 'node_modules']);
 const LARGEST_FILE = 4 * 1024 * 1024;
 const EDITION = require('./edition');
@@ -211,10 +211,17 @@ class RaindownEngine {
   }
 
   // The note's front matter, as [path, front matter], when Obsidian's read it, which is {} without any, so Raindown
-  // needn't read it, which takes as long as a list: of thousands of notes.
+  // needn't read it, which takes as long as a list: of thousands of notes. The #tags in its text are among its tags
+  // as Raindown reads them itself.
   frontMatter(path) {
     const cache = path.endsWith('.md') && this.app.metadataCache?.getCache(path);
-    return cache ? [[path, cache.frontmatter ?? {}]] : [];
+    if (!cache) return [];
+
+    const frontMatter = cache.frontmatter ?? {};
+    const inline = (cache.tags ?? []).map(({ tag }) => tag.replace(/^#/, ''));
+    if (!inline.length) return [[path, frontMatter]];
+
+    return [[path, { ...frontMatter, tags: [...new Set([...[frontMatter.tags ?? []].flat(), ...inline])] }]];
   }
 
   async readFile(path, files) {
